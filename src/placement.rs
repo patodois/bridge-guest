@@ -4,7 +4,8 @@
 //! model's footprint is centred a few metres ahead of the first camera and it faces the camera. It
 //! stands at eye height minus 1.6 m until a `Collision` snapshot covers the spot, then on the host's
 //! ground under it (the highest collision triangle there that is not above the eye), as `fake_guest`
-//! does. The pose sent is the model root's: the model is lifted so that its lowest point touches the
+//! does. A snapshot that arrives before the first usable camera is kept and used as soon as that
+//! camera places the model: the host may not send another while the player stands still. The pose sent is the model root's: the model is lifted so that its lowest point touches the
 //! ground, whatever the provider chose for its origin.
 
 use bevy::math::{Quat, Vec3};
@@ -43,6 +44,8 @@ pub struct Placement {
     /// At the scale the model is spawned with
     bounds: Bounds,
     anchor: Option<Anchor>,
+    /// The newest collision snapshot that arrived before the anchor existed
+    early_collision: Option<Vec<Triangle>>,
     teleport: bool,
 }
 
@@ -53,6 +56,7 @@ impl Placement {
             opts,
             bounds,
             anchor: None,
+            early_collision: None,
             teleport: true,
         };
         p.reset();
@@ -62,6 +66,7 @@ impl Placement {
     /// Back to the start, for a new session
     pub fn reset(&mut self) {
         self.teleport = true;
+        self.early_collision = None;
         self.anchor = (!self.opts.in_front).then_some(Anchor {
             x: 0.0,
             z: 0.0,
@@ -111,15 +116,25 @@ impl Placement {
             yaw,
         });
         self.teleport = true;
-        Some(format!(
+        let mut msg = format!(
             "model placed {distance:.1} m ahead of the camera, at ({x:.2}, {z:.2}), facing {:.0} deg",
             yaw.to_degrees()
-        ))
+        );
+        if let Some(triangles) = self.early_collision.take() {
+            if let Some(ground) = self.on_collision(&triangles) {
+                msg = format!("{msg}; {ground}");
+            }
+        }
+        Some(msg)
     }
 
     /// `Some(message)` when this snapshot put the model on the host's ground
     pub fn on_collision(&mut self, triangles: &[Triangle]) -> Option<String> {
-        let a = self.anchor.as_mut()?;
+        let Some(a) = self.anchor.as_mut() else {
+            // No spot yet: keep the newest snapshot for the camera that will decide it
+            self.early_collision = Some(triangles.to_vec());
+            return None;
+        };
         if a.grounded {
             return None;
         }
@@ -317,6 +332,36 @@ mod tests {
         assert!((t.translation.y + bounds().min.y - 0.5).abs() < 1e-4);
         // Once grounded a later snapshot does not move it
         assert!(p.on_collision(&[tri(0.0)]).is_none());
+    }
+
+    #[test]
+    fn a_snapshot_before_the_first_camera_grounds_the_model_when_the_camera_comes() {
+        // The host may send its collision once, right after the handshake and before its first
+        // camera, and not again while the player stands still
+        let mut p = Placement::new(opts(true), bounds());
+        let tri = |y: f32| -> Triangle { [[-10.0, y, -10.0], [10.0, y, -10.0], [0.0, y, 10.0]] };
+        assert!(p.on_collision(&[tri(-2.0), tri(0.5), tri(3.0)]).is_none());
+        assert!(!p.is_placed());
+        let cam = Camera::look_at([0.0, 1.7, 0.0], [0.0, 1.7, -1.0], 1.0, 0.1, 100.0, [16, 9]);
+        let msg = p.on_camera(&cam).unwrap();
+        assert!(msg.contains("ground at y 0.50"), "{msg}");
+        let t = p.transform().unwrap();
+        assert!((t.translation.y + bounds().min.y - 0.5).abs() < 1e-4);
+        // Grounded: a later snapshot does not move it
+        assert!(p.on_collision(&[tri(0.0)]).is_none());
+    }
+
+    #[test]
+    fn a_snapshot_kept_before_the_camera_is_forgotten_on_reset() {
+        let mut p = Placement::new(opts(true), bounds());
+        let tri = |y: f32| -> Triangle { [[-10.0, y, -10.0], [10.0, y, -10.0], [0.0, y, 10.0]] };
+        p.on_collision(&[tri(0.5)]);
+        p.reset();
+        let cam = Camera::look_at([0.0, 1.7, 0.0], [0.0, 1.7, -1.0], 1.0, 0.1, 100.0, [16, 9]);
+        p.on_camera(&cam);
+        let t = p.transform().unwrap();
+        // The guess, eye height minus 1.6 m: the old session's floor is not used
+        assert!((t.translation.y + bounds().min.y - 0.1).abs() < 1e-4);
     }
 
     #[test]
