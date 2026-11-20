@@ -7,7 +7,7 @@ It is a GPU guest built with Bevy and rewrite-bridge, using the host's camera an
 
 - CI uses stable Rust on Linux and macOS; no minimum Rust version is declared.
 - Default features are `wt`, `wf`, `hytale`, `nocturne` and `mc`.
-- On Linux, CI installs `libwayland-dev libxkbcommon-dev libx11-dev libudev-dev libasound2-dev`.
+- On Linux, CI installs `libwayland-dev libxkbcommon-dev libx11-dev`.
 - Exact CI checks from `.github/workflows/ci.yml`:
 
 ```sh
