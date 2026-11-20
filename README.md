@@ -108,7 +108,9 @@ host <─ Frame <─ FrameWriter (pixel file: colour + depth) <─ assemble() <�
   converted). The projection keeps the host's x, y and w rows, so field of view, aspect and any off-centre shift are the host's, and
   replaces its clip-depth row with Bevy's: reversed, infinite far, `z_clip = near`, which makes the depth buffer hold `near / t`
   whatever `depth_range` the host uses (0, 1 or 2). The host's far plane is applied when the depth is read back. Only perspective
-  projections are accepted; others are refused with a warning.
+  projections are accepted; others are refused with a warning. So is a camera that section 9.3 of the contract says a receiver
+  ignores (a NaN or an infinity other than an infinite `far`, `near` not above 0, `far` not beyond `near`, a viewport side of
+  0): it is dropped on arrival like a stale one, and the camera waiting to be rendered stays.
 - **Depth.** One fullscreen pass in the render world (after the main passes) reads Bevy's own `Depth32Float` buffer and writes
   `t = near / d`, the distance along the view axis in metres (not the distance to the eye), into an `R32Float` image. No depth is
   guessed on the CPU. Pixels with no surface, or beyond the host's far plane, get alpha 0 and depth `+inf`, so colour and depth agree.

@@ -25,6 +25,8 @@ use rewrite_bridge::link::Camera as HostCamera;
 pub enum Unsupported {
     NotPerspective,
     BadNear,
+    BadFar,
+    BadViewport,
     NotFinite,
 }
 
@@ -36,6 +38,11 @@ impl std::fmt::Display for Unsupported {
                 "the host's projection is not a perspective one (w_clip is not -z_view)"
             ),
             Self::BadNear => write!(f, "the host's near plane is not a positive number"),
+            Self::BadFar => write!(
+                f,
+                "the host's far plane is not beyond its near plane (nor +inf)"
+            ),
+            Self::BadViewport => write!(f, "the host's viewport has a side of 0 pixels"),
             Self::NotFinite => write!(f, "the host's camera holds a NaN or infinity"),
         }
     }
@@ -71,9 +78,17 @@ impl Default for HostProjection {
 
 impl HostProjection {
     /// The projection for `camera`, or why it cannot be used.
+    ///
+    /// The checks are those of the contract's section 9.3 (finite numbers, only `far` may be `+inf`;
+    /// `near > 0`; `far > near`; nonzero viewport sizes), plus the guest's own: a perspective projection.
+    /// A camera that fails is ignored, the way a stale one is.
     pub fn from_host(camera: &HostCamera) -> Result<Self, Unsupported> {
         let p = &camera.proj;
-        if p.iter().chain(&camera.view).any(|v| !v.is_finite()) {
+        if p.iter()
+            .chain(&camera.view)
+            .chain([&camera.fov_y])
+            .any(|v| !v.is_finite())
+        {
             return Err(Unsupported::NotFinite);
         }
         // Perspective: w_clip = -z_view, and no depth in x or y
@@ -83,6 +98,13 @@ impl HostProjection {
         let near = camera.near;
         if !(near.is_finite() && near > 0.0) {
             return Err(Unsupported::BadNear);
+        }
+        // +inf passes
+        if camera.far.is_nan() || camera.far <= near {
+            return Err(Unsupported::BadFar);
+        }
+        if camera.viewport.contains(&0) {
+            return Err(Unsupported::BadViewport);
         }
         // Columns of the host's matrix with row 2 (clip z) swapped for the reversed, infinite one:
         // z_clip = near (a = 0, b = near), so depth = near / w_clip.
@@ -268,5 +290,36 @@ mod tests {
             HostProjection::from_host(&host).unwrap_err(),
             Unsupported::NotFinite
         );
+    }
+
+    /// Section 9.3 of the contract: a sender writes finite numbers (only `far` may be `+inf`), `near > 0`,
+    /// `far > near` and nonzero viewport sizes; a receiver that builds a projection or a render target
+    /// from a camera ignores one that breaks any of it
+    #[test]
+    fn cameras_that_section_9_3_says_to_ignore_are_refused() {
+        let refused = |edit: &dyn Fn(&mut HostCamera)| {
+            let mut host = camera(DepthRange::ZeroToOne, 100.0);
+            edit(&mut host);
+            HostProjection::from_host(&host).unwrap_err()
+        };
+        assert_eq!(refused(&|c| c.far = f32::NAN), Unsupported::BadFar);
+        assert_eq!(refused(&|c| c.far = c.near / 2.0), Unsupported::BadFar);
+        assert_eq!(refused(&|c| c.far = c.near), Unsupported::BadFar);
+        assert_eq!(refused(&|c| c.far = f32::NEG_INFINITY), Unsupported::BadFar);
+        assert_eq!(refused(&|c| c.near = f32::INFINITY), Unsupported::BadNear);
+        assert_eq!(refused(&|c| c.fov_y = f32::NAN), Unsupported::NotFinite);
+        assert_eq!(refused(&|c| c.viewport = [0, 0]), Unsupported::BadViewport);
+        assert_eq!(
+            refused(&|c| c.viewport = [640, 0]),
+            Unsupported::BadViewport
+        );
+        assert_eq!(
+            refused(&|c| c.viewport = [0, 360]),
+            Unsupported::BadViewport
+        );
+        // An infinite far plane is allowed
+        let mut host = camera(DepthRange::Reversed, f32::INFINITY);
+        host.viewport = [1, 1];
+        assert!(HostProjection::from_host(&host).is_ok());
     }
 }

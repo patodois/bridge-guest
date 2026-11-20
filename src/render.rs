@@ -31,7 +31,7 @@ use rewrite_bridge::link::{
 };
 use rewrite_bridge_bevy::{Bridge, BridgeAnimations};
 
-use crate::camera::{render_size, transform_from_view, HostProjection};
+use crate::camera::{render_size, transform_from_view, HostProjection, Unsupported};
 use crate::cli::Opts;
 use crate::depth::LinearDepth;
 use crate::frames::assemble;
@@ -116,6 +116,17 @@ struct PendingCamera {
     camera: HostCamera,
     received: Instant,
     host_time_us: u64,
+}
+
+/// Puts a camera that has just arrived in the slot of the one to render next, unless it is a camera
+/// the contract's section 9.3 says to ignore: such a camera is ignored the way a stale one is, so it
+/// does not replace a good one that is waiting. `Ok(true)` when it replaced one.
+fn accept_camera(
+    slot: &mut Option<PendingCamera>,
+    camera: PendingCamera,
+) -> Result<bool, Unsupported> {
+    HostProjection::from_host(&camera.camera)?;
+    Ok(slot.replace(camera).is_some())
 }
 
 /// The link and everything the guest remembers about the session
@@ -391,21 +402,27 @@ fn drive(
             }
             Event::HandshakeFailed { reason } => guest.log(format!("handshake failed: {reason}")),
             Event::Camera { header, camera } => {
-                let mut stats = guest.stats.lock().expect("lock");
-                stats.cameras += 1;
-                if guest.camera.is_some() {
-                    stats.skipped += 1;
-                }
-                drop(stats);
                 if let Some(msg) = guest.placement.on_camera(&camera) {
                     guest.log(msg);
                 }
-                guest.camera = Some(PendingCamera {
-                    seq: header.seq,
-                    camera,
-                    received: Instant::now(),
-                    host_time_us: header.time_us,
-                });
+                let accepted = accept_camera(
+                    &mut guest.camera,
+                    PendingCamera {
+                        seq: header.seq,
+                        camera,
+                        received: Instant::now(),
+                        host_time_us: header.time_us,
+                    },
+                );
+                let mut stats = guest.stats.lock().expect("lock");
+                stats.cameras += 1;
+                if accepted == Ok(true) {
+                    stats.skipped += 1;
+                }
+                drop(stats);
+                if let Err(why) = accepted {
+                    guest.warn_once(format!("camera ignored: {why}"));
+                }
             }
             Event::Collision(c) => {
                 guest.log(format!(
@@ -664,5 +681,52 @@ fn update_preview(
         s.image = targets.colour.clone();
         let fit = (1280.0 / targets.size.0 as f32).min(720.0 / targets.size.1 as f32);
         t.scale = Vec3::splat(fit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(seq: u32, camera: HostCamera) -> PendingCamera {
+        PendingCamera {
+            seq,
+            camera,
+            received: Instant::now(),
+            host_time_us: 0,
+        }
+    }
+
+    fn good() -> HostCamera {
+        HostCamera::look_at(
+            [0.0, 1.7, 0.0],
+            [0.0, 1.7, -1.0],
+            1.0,
+            0.1,
+            100.0,
+            [640, 360],
+        )
+    }
+
+    #[test]
+    fn a_camera_to_ignore_does_not_replace_the_one_waiting() {
+        let mut slot = None;
+        assert_eq!(accept_camera(&mut slot, pending(1, good())), Ok(false));
+        let mut bad = good();
+        bad.far = f32::NAN;
+        assert_eq!(
+            accept_camera(&mut slot, pending(2, bad)),
+            Err(Unsupported::BadFar)
+        );
+        let mut bad = good();
+        bad.viewport = [0, 0];
+        assert_eq!(
+            accept_camera(&mut slot, pending(3, bad)),
+            Err(Unsupported::BadViewport)
+        );
+        assert_eq!(slot.as_ref().map(|p| p.seq), Some(1));
+        // A good one replaces it, and says so
+        assert_eq!(accept_camera(&mut slot, pending(4, good())), Ok(true));
+        assert_eq!(slot.as_ref().map(|p| p.seq), Some(4));
     }
 }
