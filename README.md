@@ -116,7 +116,8 @@ host <─ Frame <─ FrameWriter (pixel file: colour + depth) <─ assemble() <�
   guessed on the CPU. Pixels with no surface, or beyond the host's far plane, get alpha 0 and depth `+inf`, so colour and depth agree.
 - **Readback.** Bevy's asynchronous `Readback` on both images, one request per camera, at most two renders in flight, the newest
   camera wins when both are busy. The app never waits for the GPU; the frame is written when both read-backs are in, a frame or
-  two later, and announced with the `camera_seq` it was rendered for.
+  two later, and announced with the `camera_seq` it was rendered for. A render whose read-backs come back after those of a newer
+  one is dropped, so frames never go back to an older camera.
 - **Pose.** The root's pose is sent about every 16 ms (teleport flag on the first). The model is lifted so its lowest point touches
   the host's ground; with `--in-front` the footprint is centred on the spot.
 - **Lighting.** A fixed neutral stage (one sun, 10000 lux, from above and in front; ambient 400 cd/m2; no shadows), the same values as

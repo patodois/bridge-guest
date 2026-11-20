@@ -109,6 +109,18 @@ struct Job {
 pub struct InFlight {
     next: u64,
     jobs: HashMap<u64, Job>,
+    /// The id of the newest render written into the pixel file
+    newest_written: Option<u64>,
+}
+
+/// The renders whose two read-backs are in, split into those to write, oldest first, and those to
+/// drop: a render older than one already written would show an older camera after a newer one (frame
+/// numbers order presentation), so it is dropped, as a camera that arrives late is
+fn split_ready(mut ready: Vec<u64>, newest_written: Option<u64>) -> (Vec<u64>, Vec<u64>) {
+    ready.sort_unstable();
+    ready
+        .into_iter()
+        .partition(|&id| newest_written.is_none_or(|n| id > n))
 }
 
 struct PendingCamera {
@@ -612,9 +624,12 @@ fn finish_frames(guest: Res<GuestRes>, mut inflight: ResMut<InFlight>) {
         .filter(|(_, j)| j.colour.is_some() && j.depth.is_some())
         .map(|(id, _)| *id)
         .collect();
-    // Oldest first, so frame numbers follow the cameras
-    let mut ready = ready;
-    ready.sort_unstable();
+    // Oldest first, so frame numbers follow the cameras; both read-backs are in, so a dropped job has
+    // no entity left to despawn
+    let (ready, late) = split_ready(ready, inflight.newest_written);
+    for id in late {
+        inflight.jobs.remove(&id);
+    }
     for id in ready {
         let Some(job) = inflight.jobs.remove(&id) else {
             continue;
@@ -640,6 +655,7 @@ fn finish_frames(guest: Res<GuestRes>, mut inflight: ResMut<InFlight>) {
             job.render_us,
         ) {
             Ok(ready) => {
+                inflight.newest_written = Some(id);
                 if guest.link.send_frame(&ready).is_ok() {
                     let mut stats = guest.stats.lock().expect("lock");
                     stats.frames += 1;
@@ -687,6 +703,16 @@ fn update_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_render_that_finishes_after_a_newer_one_is_not_written_after_it() {
+        // Job 2's read-backs come in first: it is written, and job 1 then must not follow it
+        assert_eq!(split_ready(vec![2], None), (vec![2], vec![]));
+        assert_eq!(split_ready(vec![1], Some(2)), (vec![], vec![1]));
+        // Both at once: oldest first
+        assert_eq!(split_ready(vec![5, 3, 4], Some(2)), (vec![3, 4, 5], vec![]));
+        assert_eq!(split_ready(vec![6, 1], Some(2)), (vec![6], vec![1]));
+    }
 
     fn pending(seq: u32, camera: HostCamera) -> PendingCamera {
         PendingCamera {
