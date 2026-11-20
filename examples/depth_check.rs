@@ -11,6 +11,10 @@
 //! is not the distance to the eye), and a ground seen from 1.7 m and 50 m up (the depth runs from
 //! about 2 m to the horizon). Each with the three depth conventions of `Camera.depth_range`, and with
 //! a finite and an infinite far plane.
+//!
+//! It exits 1 when a case fails: no frame came back, no pixel could be compared, a pixel within 100 m
+//! of the camera is off by more than `NEAR_REL_TOLERANCE` (1e-4) of its depth, or a wall case (which
+//! covers the whole view) leaves a pixel empty. README.md states the same tolerance.
 
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
@@ -117,6 +121,28 @@ struct Errors {
     missing: usize,
     /// Pixels that came back with depth where the truth says nothing is
     extra: usize,
+}
+
+/// Largest relative depth error allowed at a pixel within 100 m of the camera. The README's worst
+/// measured value is 7.9e-5 (the ground seen from 1.7 m up); a depth off by 1 % fails.
+const NEAR_REL_TOLERANCE: f64 = 1e-4;
+
+/// Why a measured case fails, or `None` when it is within the tolerance
+fn verdict(asset: &str, e: &Errors) -> Option<String> {
+    if e.n == 0 {
+        return Some("no pixel could be compared".into());
+    }
+    if e.near_max_rel.is_nan() || e.near_max_rel > NEAR_REL_TOLERANCE {
+        return Some(format!(
+            "relative error {:.2e} within 100 m, over {NEAR_REL_TOLERANCE:.0e}",
+            e.near_max_rel
+        ));
+    }
+    // The wall fills the view: every pixel has a depth to send
+    if asset == "wall" && e.missing > 0 {
+        return Some(format!("{} pixels came back empty", e.missing));
+    }
+    None
 }
 
 fn compare(case: &Case, depth: &[f32], rgba: &[u8], w: usize, h: usize) -> Errors {
@@ -254,8 +280,9 @@ fn main() -> std::io::Result<()> {
                         e.missing,
                         e.extra
                     );
-                    if e.n == 0 {
+                    if let Some(why) = verdict(case.asset, &e) {
                         failures += 1;
+                        println!("{:<44} FAILED: {why}", case.label);
                     }
                 }
                 None => {
@@ -279,4 +306,42 @@ fn main() -> std::io::Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn measured(near_max_rel: f64, missing: usize) -> Errors {
+        Errors {
+            n: 1000,
+            max_rel: near_max_rel,
+            near_max_rel,
+            missing,
+            ..Errors::default()
+        }
+    }
+
+    #[test]
+    fn the_readmes_measurements_pass() {
+        // The worst rows of the README's table: a wall at 100 m, the ground from 1.7 m within 100 m
+        assert_eq!(verdict("wall", &measured(7.6e-8, 0)), None);
+        assert_eq!(verdict("ground", &measured(7.9e-5, 0)), None);
+        // The ground's far edge and grazing pixels may come back empty
+        assert_eq!(verdict("ground", &measured(7.9e-5, 12)), None);
+    }
+
+    #[test]
+    fn a_depth_off_by_one_percent_fails() {
+        // What `t = 1.01 * near / d` in the shader would give
+        assert!(verdict("wall", &measured(1.0e-2, 0)).is_some());
+        assert!(verdict("ground", &measured(1.0e-2, 0)).is_some());
+        assert!(verdict("ground", &measured(f64::NAN, 0)).is_some());
+    }
+
+    #[test]
+    fn a_wall_with_empty_pixels_or_nothing_compared_fails() {
+        assert!(verdict("wall", &measured(0.0, 1)).is_some());
+        assert!(verdict("ground", &Errors::default()).is_some());
+    }
 }

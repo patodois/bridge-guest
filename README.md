@@ -149,6 +149,10 @@ Depth against a plane of known depth (`examples/depth_check.rs`: the `selftest` 
 | ground seen from 50 m up, pixels within 100 m | | 0.36 mm | 4.2e-6 |
 | ground from 1.7 m, whole view out to 1.9 km, far infinite | 186880 | 1.8 m (at 1.1 km, grazing) | 1.6e-3 (p99 3.3e-4) |
 
+`depth_check` fails (exit status 1) when a pixel within 100 m of the camera is off by more than **1e-4** of its depth (the
+worst measured above is 7.9e-5), when a wall case leaves a pixel empty, or when a case gets no frame or no pixel to compare.
+Beyond 100 m it reports the error and does not judge it.
+
 The wall tests the conversion itself (the same value at every pixel, so no rasterisation error): it is exact to float precision at
 every distance and in all six camera conventions. The ground errors come from where the rasteriser samples a surface that runs
 away at a grazing angle, not from the conversion.
