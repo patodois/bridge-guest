@@ -118,7 +118,8 @@ host <─ Frame <─ FrameWriter (pixel file: colour + depth) <─ assemble() <�
   camera wins when both are busy. The app never waits for the GPU; the frame is written when both read-backs are in, a frame or
   two later, and announced with the `camera_seq` it was rendered for. A render whose read-backs come back after those of a newer
   one is dropped, so frames never go back to an older camera.
-- **Pose.** The root's pose is sent about every 16 ms (teleport flag on the first). The model is lifted so its lowest point touches
+- **Pose.** The root's pose is sent about every 16 ms, the first one 16 ms after the `spawn`, with the teleport flag on the first
+  two (the `spawn` goes over TCP and the poses over UDP, so a host may read the first pose before it). The model is lifted so its lowest point touches
   the host's ground; with `--in-front` the footprint is centred on the spot.
 - **Lighting.** A fixed neutral stage (one sun, 10000 lux, from above and in front; ambient 400 cd/m2; no shadows), the same values as
   `bridge-testbed`. It is not the host's lighting, which the link does not carry.

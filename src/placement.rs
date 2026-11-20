@@ -46,8 +46,13 @@ pub struct Placement {
     anchor: Option<Anchor>,
     /// The newest collision snapshot that arrived before the anchor existed
     early_collision: Option<Vec<Triangle>>,
-    teleport: bool,
+    /// How many of the next poses carry the teleport flag
+    teleports: u8,
 }
+
+/// Poses that teleport at the start of a session: the spawn goes over TCP and the poses over UDP, so
+/// the host may read the first pose before the spawn and ignore it (an entity it does not know yet)
+const START_TELEPORTS: u8 = 2;
 
 impl Placement {
     pub fn new(opts: PlacementOptions, rest_bounds: Bounds) -> Self {
@@ -57,7 +62,7 @@ impl Placement {
             bounds,
             anchor: None,
             early_collision: None,
-            teleport: true,
+            teleports: START_TELEPORTS,
         };
         p.reset();
         p
@@ -65,7 +70,7 @@ impl Placement {
 
     /// Back to the start, for a new session
     pub fn reset(&mut self) {
-        self.teleport = true;
+        self.teleports = START_TELEPORTS;
         self.early_collision = None;
         self.anchor = (!self.opts.in_front).then_some(Anchor {
             x: 0.0,
@@ -115,7 +120,8 @@ impl Placement {
             grounded: false,
             yaw,
         });
-        self.teleport = true;
+        // The first poses of an --in-front session follow this camera
+        self.teleports = START_TELEPORTS;
         let mut msg = format!(
             "model placed {distance:.1} m ahead of the camera, at ({x:.2}, {z:.2}), facing {:.0} deg",
             yaw.to_degrees()
@@ -141,7 +147,7 @@ impl Placement {
         let y = ground_under(triangles, a.x, a.z, a.eye_y)?;
         a.ground_y = y;
         a.grounded = true;
-        self.teleport = true;
+        self.teleports = self.teleports.max(1);
         Some(format!("model stands on the host's ground at y {y:.2}"))
     }
 
@@ -171,7 +177,7 @@ impl Placement {
         })
     }
 
-    /// The pose to send now for entity `entity`; marks the next one as no teleport
+    /// The pose to send now for entity `entity`, with the teleport flag while one is due
     pub fn pose(&mut self, entity: u32, time_us: u64) -> Option<Pose> {
         let (t, yaw) = self.root()?;
         let mut pose = Pose::new(entity, time_us);
@@ -179,7 +185,8 @@ impl Placement {
         let q = Quat::from_rotation_y(yaw);
         pose.rotation = [q.x, q.y, q.z, q.w];
         pose.scale = [self.opts.scale; 3];
-        if std::mem::take(&mut self.teleport) {
+        if self.teleports > 0 {
+            self.teleports -= 1;
             pose.flags |= rewrite_bridge::link::POSE_TELEPORT;
         }
         Some(pose)
@@ -232,7 +239,21 @@ mod tests {
         let pose = p.pose(1, 5).unwrap();
         assert_eq!(pose.translation, [0.0, 1.0, 0.0]);
         assert_eq!(pose.flags & 1, 1, "the first pose teleports");
-        assert_eq!(p.pose(1, 6).unwrap().flags & 1, 0);
+    }
+
+    #[test]
+    fn the_first_two_poses_of_a_session_teleport() {
+        // The spawn goes over TCP and the poses over UDP, so the host may read the first pose before
+        // the spawn and ignore it: the second one carries the teleport too
+        let mut p = Placement::new(opts(false), bounds());
+        let flags = |p: &mut Placement| p.pose(1, 0).unwrap().flags & 1;
+        assert_eq!([flags(&mut p), flags(&mut p), flags(&mut p)], [1, 1, 0]);
+        p.reset();
+        assert_eq!([flags(&mut p), flags(&mut p), flags(&mut p)], [1, 1, 0]);
+        // With --in-front the first poses follow the first camera, in the same poll as the spawn
+        let mut p = Placement::new(opts(true), bounds());
+        p.on_camera(&look());
+        assert_eq!([flags(&mut p), flags(&mut p), flags(&mut p)], [1, 1, 0]);
     }
 
     #[test]

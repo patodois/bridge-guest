@@ -222,6 +222,8 @@ impl Guest {
             peer.game, peer.protocol, peer.session
         ));
         self.placement.reset();
+        // The first pose waits one interval, so the spawn line is likely read before it
+        self.last_pose = Instant::now();
         let spawn = Spawn {
             entity: ENTITY,
             provider: self.game.clone(),
