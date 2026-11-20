@@ -1,1 +1,3 @@
 target/
+# Renders: examples/probe_host --dump writes a PPM of what the host showed
+*.ppm
