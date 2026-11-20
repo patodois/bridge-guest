@@ -36,9 +36,80 @@ impl Samples {
     pub fn clear(&mut self) {
         self.0.clear();
     }
+}
 
-    pub fn extend(&mut self, other: &Samples) {
-        self.0.extend_from_slice(&other.0);
+/// Bins a millisecond of [`Running`]'s histogram: 0.1 ms each
+const BINS_PER_MS: f32 = 10.0;
+/// Bins up to 1 s; one more holds everything beyond
+const BINS: usize = 10_000;
+
+/// A whole session's samples in fixed memory: count, sum and maximum, and a histogram of 0.1 ms bins
+/// up to 1 s for the quantiles. A quantile reads as the lower edge of its bin (at most the maximum),
+/// and as the maximum beyond 1 s.
+#[derive(Clone, Debug)]
+pub struct Running {
+    count: u64,
+    sum: f64,
+    max: f32,
+    bins: Vec<u64>,
+}
+
+impl Default for Running {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            sum: 0.0,
+            max: 0.0,
+            bins: vec![0; BINS + 1],
+        }
+    }
+}
+
+impl Running {
+    pub fn push(&mut self, ms: f32) {
+        self.count += 1;
+        self.sum += f64::from(ms);
+        self.max = self.max.max(ms);
+        // Negative and NaN go to the first bin
+        let bin = ((ms * BINS_PER_MS).floor() as usize).min(BINS);
+        self.bins[bin] += 1;
+    }
+
+    pub fn add(&mut self, window: &Samples) {
+        for &ms in &window.0 {
+            self.push(ms);
+        }
+    }
+
+    pub fn mean(&self) -> f32 {
+        if self.count == 0 {
+            return 0.0;
+        }
+        (self.sum / self.count as f64) as f32
+    }
+
+    pub fn max(&self) -> f32 {
+        self.max
+    }
+
+    /// The `q`-quantile (0 to 1) by nearest rank, to the bin
+    pub fn quantile(&self, q: f32) -> f32 {
+        if self.count == 0 {
+            return 0.0;
+        }
+        let rank = ((self.count as f64 * f64::from(q)).ceil() as u64).clamp(1, self.count);
+        let mut seen = 0;
+        for (i, n) in self.bins.iter().enumerate() {
+            seen += n;
+            if seen >= rank {
+                return if i == BINS {
+                    self.max
+                } else {
+                    (i as f32 / BINS_PER_MS).min(self.max)
+                };
+            }
+        }
+        self.max
     }
 }
 
@@ -66,8 +137,8 @@ struct Totals {
     cameras: u64,
     skipped: u64,
     frames: u64,
-    latency: Samples,
-    host_latency: Samples,
+    latency: Running,
+    host_latency: Running,
 }
 
 impl Stats {
@@ -108,8 +179,8 @@ impl Stats {
         self.totals.cameras += u64::from(self.cameras);
         self.totals.skipped += u64::from(self.skipped);
         self.totals.frames += u64::from(self.frames);
-        self.totals.latency.extend(&self.latency);
-        self.totals.host_latency.extend(&self.host_latency);
+        self.totals.latency.add(&self.latency);
+        self.totals.host_latency.add(&self.host_latency);
         self.cameras = 0;
         self.skipped = 0;
         self.frames = 0;
@@ -163,6 +234,31 @@ mod tests {
         assert_eq!(s.max(), 100.0);
         assert!((s.mean() - 50.5).abs() < 1e-4);
         assert_eq!(Samples::default().quantile(0.5), 0.0);
+    }
+
+    #[test]
+    fn the_session_totals_keep_a_fixed_size() {
+        let mut s = Stats::new();
+        for i in 0..200_000u32 {
+            s.latency.push((i % 100 + 1) as f32);
+            s.host_latency.push(2.5);
+            if i % 1000 == 999 {
+                s.tick_force();
+            }
+        }
+        let t = &s.totals.latency;
+        assert_eq!(t.bins.len(), BINS + 1, "the histogram does not grow");
+        assert_eq!(t.count, 200_000);
+        assert_eq!(t.quantile(0.5), 50.0);
+        assert_eq!(t.quantile(0.95), 95.0);
+        assert_eq!(t.max(), 100.0);
+        assert!((t.mean() - 50.5).abs() < 1e-3);
+        assert_eq!(s.totals.host_latency.quantile(0.95), 2.5);
+        // Beyond the histogram the quantile reads as the maximum
+        let mut r = Running::default();
+        r.push(5000.0);
+        assert_eq!(r.quantile(0.5), 5000.0);
+        assert_eq!(Running::default().quantile(0.5), 0.0);
     }
 
     #[test]
