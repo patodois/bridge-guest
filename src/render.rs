@@ -113,6 +113,18 @@ pub struct InFlight {
     newest_written: Option<u64>,
 }
 
+impl InFlight {
+    /// Drops every render in flight, for a session that ended: what was rendered for it must not go
+    /// into the next session's pixel file. Returns the read-back entities to despawn. Ids go on, so a
+    /// read-back that still comes back matches no job.
+    fn forget(&mut self) -> Vec<Entity> {
+        self.jobs
+            .drain()
+            .flat_map(|(_, job)| job.entities)
+            .collect()
+    }
+}
+
 /// The renders whose two read-backs are in, split into those to write, oldest first, and those to
 /// drop: a render older than one already written would show an older camera after a newer one (frame
 /// numbers order presentation), so it is dropped, as a camera that arrives late is
@@ -409,6 +421,9 @@ fn drive(
                 guest.log(format!("LOST the host: {reason}"));
                 guest.writer = None;
                 guest.camera = None;
+                for e in inflight.forget() {
+                    commands.entity(e).despawn();
+                }
                 guest.placement.reset();
                 guest.frames_seen = 0;
             }
@@ -703,6 +718,37 @@ fn update_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_session_forgets_its_renders() {
+        let mut world = World::new();
+        let mut inflight = InFlight::default();
+        let entities = [world.spawn_empty().id(), world.spawn_empty().id()];
+        let id = inflight.next;
+        inflight.next += 1;
+        inflight.jobs.insert(
+            id,
+            Job {
+                camera_seq: 7,
+                received: Instant::now(),
+                host_time_us: 0,
+                render_us: 0,
+                requested: Instant::now(),
+                far: f32::INFINITY,
+                size: (8, 8),
+                colour: Some(vec![0; 2048]),
+                depth: None,
+                entities,
+            },
+        );
+        assert_eq!(inflight.forget(), entities.to_vec());
+        assert!(
+            inflight.jobs.is_empty(),
+            "nothing of the old session can be written"
+        );
+        // Ids go on, so a late read-back of the old job matches no new one
+        assert_eq!(inflight.next, id + 1);
+    }
 
     #[test]
     fn a_render_that_finishes_after_a_newer_one_is_not_written_after_it() {
