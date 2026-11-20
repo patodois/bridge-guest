@@ -77,16 +77,16 @@ pub struct Opts {
     pub in_front: bool,
 
     /// Metres from the camera with --in-front (default: 4, or more for a big model)
-    #[arg(long)]
+    #[arg(long, value_parser = parse_positive)]
     pub distance: Option<f32>,
 
     /// Which way the model faces, degrees about +Y (0 = its front toward +Z). With --in-front the
     /// default is to face the camera
-    #[arg(long)]
+    #[arg(long, value_parser = parse_finite, allow_hyphen_values = true)]
     pub yaw: Option<f32>,
 
     /// Size of the model relative to the provider's metres
-    #[arg(long, default_value_t = 1.0)]
+    #[arg(long, default_value_t = 1.0, value_parser = parse_positive)]
     pub scale: f32,
 
     /// Warframe: largest side of a baked texture, pixels (0 = full size)
@@ -100,6 +100,29 @@ pub struct Opts {
     /// Quit after this many seconds
     #[arg(long)]
     pub seconds: Option<f32>,
+}
+
+/// A finite number. These values end up in the poses the guest sends, and a sender writes finite
+/// numbers (contract section 9.4)
+fn parse_finite(s: &str) -> Result<f32, String> {
+    let v: f32 = s
+        .trim()
+        .parse()
+        .map_err(|_| format!("{s:?} is not a number"))?;
+    if !v.is_finite() {
+        return Err("must be a finite number".into());
+    }
+    Ok(v)
+}
+
+/// A finite number above 0: a scale of 0 or below would hide or mirror the model, and a distance of
+/// 0 or below would stand it on or behind the camera
+fn parse_positive(s: &str) -> Result<f32, String> {
+    let v = parse_finite(s)?;
+    if v <= 0.0 {
+        return Err("must be above 0".into());
+    }
+    Ok(v)
 }
 
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
@@ -153,6 +176,29 @@ mod tests {
         );
         assert!(Opts::try_parse_from(["bridge-guest", "--provider", "wt"]).is_err());
         assert!(Opts::try_parse_from(["bridge-guest", "--provider", "wt", "--list", ""]).is_ok());
+    }
+
+    #[test]
+    fn placement_numbers_must_be_finite_and_scale_and_distance_positive() {
+        let base = ["bridge-guest", "--provider", "selftest", "--id", "x"];
+        let with = |extra: &[&str]| Opts::try_parse_from(base.iter().chain(extra));
+        for bad in [
+            &["--scale", "-1"][..],
+            &["--scale", "0"],
+            &["--scale", "inf"],
+            &["--scale", "NaN"],
+            &["--distance", "inf"],
+            &["--distance", "0"],
+            &["--distance", "-3"],
+            &["--distance", "nan"],
+            &["--yaw", "nan"],
+            &["--yaw", "inf"],
+            &["--yaw", "-inf"],
+        ] {
+            assert!(with(bad).is_err(), "{bad:?} was accepted");
+        }
+        let o = with(&["--scale", "0.5", "--distance", "6", "--yaw", "-90"]).unwrap();
+        assert_eq!((o.scale, o.distance, o.yaw), (0.5, Some(6.0), Some(-90.0)));
     }
 
     #[test]
