@@ -31,7 +31,7 @@ To select one provider, the README uses `--no-default-features --features hytale
 
 - Read assets from the user's own game installation; no game data is bundled or cached.
 - Provider dependencies are public Git revisions; keep one copy of rewrite-bridge 0.4 in the build.
-- Game-data tests skip when their required installation is absent.
+- Tests use only synthetic data (generated geometry, cameras and frames); none needs a game installation.
 - Keep at most two renders in flight; the newest camera wins when both are busy.
 - Only perspective host projections are supported; colour and depth must describe the same frame.
 - Endpoint files are re-read on reconnect, their access is checked, and tokens are never printed.
