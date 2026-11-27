@@ -1,4 +1,4 @@
-# bridge-guest
+<h1 align="center"><img src="docs/title.png" alt="bridge-guest" width="349"></h1>
 
 bridge-guest renders models from [rewrite-bridge](https://github.com/patodois/rewrite-bridge) providers inside a passthrough host game for developers integrating cross-game assets. It is built on rewrite-bridge 0.4.0, whose link implements revision 7 of the contract, so it can connect to a host that requires a token (`--endpoint-file`, `--token-file`, below).
 
