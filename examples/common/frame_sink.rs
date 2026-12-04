@@ -199,6 +199,8 @@ mod tests {
         assert!(sink.present(&one).is_none());
     }
 
+    // Windows refuses to shrink a file that is mapped (error 1224), so this case cannot arise there.
+    #[cfg(not(windows))]
     #[test]
     fn a_gone_reader_is_dropped_with_the_image() {
         let mut w = writer("sink-gone");
